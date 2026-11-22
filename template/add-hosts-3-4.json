@@ -12,7 +12,7 @@
       "type": "int",
       "defaultValue": 2,
       "minValue": 1,
-      "maxValue": 2
+      "maxValue": 10
     },
     "adminPassword": {
       "type": "secureString",

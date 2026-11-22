@@ -33,7 +33,7 @@ If the feature isn't registered or permitted, keep **Bastion Sku** = `Developer`
 
 | Parameter | Default | Notes |
 |---|---|---|
-| Host Count | 2 | 1-6 Hyper-V hosts `HYD-HOST-1..N` |
+| Host Count | 2 | 1-10 Hyper-V hosts `HYD-HOST-1..N` |
 | Vm Size | `Standard_D8as_v5` recommendation | Portal discovers compatible sizes within documented nested-Hyper-V families; preflight rejects unverified families and undersized hosts |
 | Zone | `2` | Select a zone offered in your subscription and region; restrictions can change |
 | Bastion Sku | `Developer` | No public IP prerequisite; choose `Standard` for shareable links after its feature precheck passes |
@@ -45,7 +45,7 @@ If the feature isn't registered or permitted, keep **Bastion Sku** = `Developer`
 
 | Resource | Details |
 |---|---|
-| Hyper-V hosts | `HYD-HOST-1..N` (default 2, maximum 6), `Standard_D8as_v5` (8 vCPU / 32 GB), Windows Server 2025 Datacenter Gen2, Trusted Launch |
+| Hyper-V hosts | `HYD-HOST-1..N` (default 2, maximum 10), `Standard_D8as_v5` (8 vCPU / 32 GB), Windows Server 2025 Datacenter Gen2, Trusted Launch |
 | Data disk | 1 TB Premium SSD per host, formatted as `V:` (VMs in `V:\VMs`, MSLab in `V:\MSLab`, ISO in `V:\ISO\Server2025`) |
 | Network | VNet `172.16.0.0/16`, NSG allowing RDP only from Azure Bastion, no public IPs on the hosts |
 | Azure Bastion | **Developer** (default, portal-only, no public IP prerequisite) or **Standard** (shareable links, public IP, additional cost and subscription prerequisites) |
@@ -99,6 +99,35 @@ The storage VLANs have no DHCP server, so after the build each node's storage NI
 **Credentials:** `CORP\LabAdmin` / `LS1setup!` (domain and local Administrator).
 
 To add more guests, edit `V:\MSLab\LabConfig.ps1` on a host and run `V:\MSLab\Deploy.ps1` again; existing VMs are kept.
+
+### Host post-build maintenance
+
+After creating and configuring the nested guests, the build enables Remote Desktop, PowerShell remoting, and inbound IPv4/IPv6 ping in Windows on each Azure Hyper-V host, then selects the High performance power plan. Azure NSG rules are unchanged; Windows firewall settings alone do not make those services reachable from outside the lab network.
+
+The host then installs pending updates with PSWindowsUpdate from PowerShell Gallery. Allow extra build time and expect temporary Bastion disconnects if updates require a reboot. The startup task resumes maintenance without rebuilding the guests, with a limit of three update restarts. Wait for `COMPLETE` in the MSLab status log before handing out the lab. This stage does not patch nested guests or run on bare-host deployments with MSLab disabled.
+
+### Guest identification
+
+New ARM and Terraform MSLab builds configure identification on every nested guest after storage networking is set up. Desktop Experience guests get a BGInfo-style wallpaper at the next Windows sign-in; Server Core guests get a banner and window title when opening Windows PowerShell with profiles enabled. The implementation uses built-in Windows APIs, not the Sysinternals BGInfo executable, and does not change the Azure host's desktop.
+
+The display includes the owning Azure host (important when several labs have a `Node1`), guest VM name, role, computer/domain/user, OS build, CPU/RAM, IPv4 interface addresses, and refresh timestamp. Values refresh at sign-in or when a new profiled PowerShell session starts; this is not live monitoring. Sessions started with `-NoProfile` do not show the banner. Desktop policy or RDP settings that suppress wallpaper can prevent the background from appearing.
+
+To configure existing labs without rebuilding or restarting guests, run the updated script in elevated PowerShell on each Hyper-V host. The host and its guests must be running, setup must have finished, and the original `C:\MSLabSetup\params.json` must still be present. From a checkout of this repository on the host:
+
+```powershell
+.\scripts\mslab-host.ps1 -GuestInfoOnly
+```
+
+This uses PowerShell Direct and needs no additional guest firewall rules. It preserves existing PowerShell profile content and does not duplicate its banner on repeated runs. It reads the existing guest credentials without displaying or copying them into the identification metadata. The project's Azure administration helpers remain local-only; this refresh mode is part of the shared setup script.
+
+Inside a guest, files are installed under `C:\ProgramData\Workshop` with ordinary users limited to read/execute access. Sign out and back in to refresh desktop wallpaper, or run these commands in the signed-in user's PowerShell session:
+
+```powershell
+& 'C:\ProgramData\Workshop\display.ps1' -BannerOnly
+& 'C:\ProgramData\Workshop\display.ps1'
+```
+
+The second command updates wallpaper only on Desktop Experience. Errors are recorded in `%LOCALAPPDATA%\Workshop\display-errors.log`. New deployments that download scripts from GitHub pick up this integration once it is published; Terraform's `use_local_scripts = true` uses the working-tree version immediately.
 
 ## Check progress
 

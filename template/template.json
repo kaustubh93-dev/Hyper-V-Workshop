@@ -10,7 +10,7 @@
             "type": "int",
             "defaultValue": 2,
             "minValue": 1,
-            "maxValue": 6
+            "maxValue": 10
         },
         "namePrefix": {
             "type": "string",

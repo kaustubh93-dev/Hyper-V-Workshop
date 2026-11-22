@@ -16,11 +16,11 @@ variable "location" {
 
 variable "host_count" {
   type        = number
-  description = "Number of Hyper-V hosts to deploy (1-6)."
+  description = "Number of Hyper-V hosts to deploy (1-10)."
 
   validation {
-    condition     = var.host_count >= 1 && var.host_count <= 6
-    error_message = "host_count must be 1-6."
+    condition     = var.host_count >= 1 && var.host_count <= 10
+    error_message = "host_count must be 1-10."
   }
 }
 

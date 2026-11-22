@@ -7,7 +7,7 @@ param(
     [ValidatePattern('^Standard_[A-Za-z0-9_-]+$')]
     [string]$VmSize = 'Standard_D8as_v5',
     [switch]$ListSizes,
-    [ValidateRange(1, 6)]
+    [ValidateRange(1, 10)]
     [int]$HostCount = 2,
     [ValidateSet('Developer', 'Standard')]
     [string]$BastionSku = 'Developer'

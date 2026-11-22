@@ -1,4 +1,4 @@
-Import-Module (Join-Path $PSScriptRoot '..\scripts\HostCapacity.psm1') -Force
+﻿Import-Module (Join-Path $PSScriptRoot '..\scripts\HostCapacity.psm1') -Force
 
 Describe 'Subscription-aware VM size selection' {
     It 'does not restrict the ARM VM size to a fixed list' {
@@ -167,5 +167,22 @@ Describe 'Get-HostCapacitySummary' {
         $regionalQuotaOnly = @($usage | Where-Object { $_.Name.Value -eq 'cores' })
 
         { Get-HostCapacitySummary -Sku $baseSku -Usage $regionalQuotaOnly -Location eastus2 -Zone 2 -HostCount 1 } | Should Throw
+    }
+}
+Describe "Host count limits" {
+    It "allows at least 10 hosts through ARM, portal, Terraform and preflight" {
+        $root = Split-Path $PSScriptRoot -Parent
+        $template = Get-Content (Join-Path $root "template\template.json") -Raw | ConvertFrom-Json
+        $template.parameters.hostCount.maxValue | Should Be 10
+
+        $ui = Get-Content (Join-Path $root "template\createUiDefinition.json") -Raw | ConvertFrom-Json
+        $hostCount = $ui.parameters.steps[0].elements | Where-Object name -eq "hostCount"
+        ($hostCount.constraints.allowedValues.value -contains "10") | Should Be $true
+
+        $terraform = Get-Content (Join-Path $root "terraform\variables.tf") -Raw
+        $terraform | Should Match "host_count.*<= 10"
+
+        $preflight = Get-Content (Join-Path $root "scripts\check-host-capacity.ps1") -Raw
+        $preflight | Should Match "ValidateRange\(1, 10\)"
     }
 }

@@ -31,7 +31,7 @@ function Get-HostCapacitySummary {
         [Parameter(Mandatory)]
         [string]$Zone,
         [Parameter(Mandatory)]
-        [ValidateRange(1, 6)]
+        [ValidateRange(1, 10)]
         [int]$HostCount
     )
 
