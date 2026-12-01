@@ -19,6 +19,7 @@ param(
     [ValidateLength(8, 64)]
     [string]$AdminPassword = 'LS1setup!',
     [switch]$GuestInfoOnly,
+    [switch]$GuestFeaturesOnly,
     [switch]$Run
 )
 
@@ -278,6 +279,45 @@ function Request-WorkshopUpdateRestart([string]$Checkpoint) {
     Restart-Computer
 }
 
+function Set-LabGuestFeatures {
+    $credential = New-Object PSCredential('CORP\LabAdmin', (ConvertTo-SecureString $AdminPassword -AsPlainText -Force))
+    foreach ($node in Get-VM -Name 'MSLab-Node*' -ErrorAction Stop) {
+        if (-not (Get-VMProcessor -VM $node).ExposeVirtualizationExtensions) {
+            $wasRunning = $node.State -eq 'Running'
+            if ($node.State -notin @('Off', 'Running')) { throw "$($node.Name) must be Off or Running before changing virtualization." }
+            if ($wasRunning) { Stop-VM -VM $node -ErrorAction Stop }
+            try {
+                Set-VMProcessor -VM $node -ExposeVirtualizationExtensions $true -ErrorAction Stop
+            }
+            finally {
+                if ($wasRunning) { Start-VM -VM $node -ErrorAction Stop }
+            }
+        }
+        if (-not (Get-VMProcessor -VM $node).ExposeVirtualizationExtensions) { throw "Nested virtualization is disabled on $($node.Name)." }
+        Write-Output "$($node.Name): nested virtualization enabled"
+    }
+    Invoke-Command -VMName 'MSLab-DC' -Credential $credential -ErrorAction Stop -ScriptBlock {
+        $ErrorActionPreference = 'Stop'
+        $serverRoles = @(Get-WindowsFeature Hyper-V, Failover-Clustering | Where-Object Installed | Select-Object -ExpandProperty Name)
+        if ($serverRoles.Count -gt 0) {
+            $removal = Uninstall-WindowsFeature -Name $serverRoles
+            if (-not $removal.Success) { throw 'Failed to remove virtualization/cluster server roles from the DC.' }
+            if ($removal.RestartNeeded -eq 'Yes') { throw 'DC requires a reboot to finish role removal; reboot it and rerun guest configuration.' }
+        }
+        $installation = Install-WindowsFeature RSAT-Hyper-V-Tools, RSAT-Clustering -IncludeAllSubFeature
+        if (-not $installation.Success) { throw 'Failed to install DC management tools.' }
+        Get-WindowsFeature Hyper-V, Failover-Clustering, RSAT-Hyper-V-Tools, RSAT-Clustering | Select-Object Name, Installed
+    }
+}
+
+if ($GuestFeaturesOnly) {
+    if (Test-Path "$stage\params.json") {
+        $AdminPassword = (Get-Content "$stage\params.json" -Raw | ConvertFrom-Json).AdminPassword
+    }
+    Set-LabGuestFeatures
+    return
+}
+
 function New-LabConfigContent {
     $pw = $AdminPassword.Replace("'", "''")
     @"
@@ -380,6 +420,7 @@ function Build-MSLabGuests {
     if (-not (Get-VM -Name 'MSLab-DC' -ErrorAction SilentlyContinue)) {
         throw "MSLab-DC VM not found after Deploy. Check transcripts in $labRoot."
     }
+    Set-LabGuestFeatures
     Set-NodeStorageIp
     Set-LabGuestInfo
     Set-LabVmPolicy
