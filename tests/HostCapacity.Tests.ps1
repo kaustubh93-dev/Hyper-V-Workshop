@@ -1,22 +1,35 @@
 ﻿Import-Module (Join-Path $PSScriptRoot '..\scripts\HostCapacity.psm1') -Force
 
-Describe 'Subscription-aware VM size selection' {
-    It 'does not restrict the ARM VM size to a fixed list' {
-        $template = Get-Content (Join-Path $PSScriptRoot '..\template\template.json') -Raw | ConvertFrom-Json
-
-        ($template.parameters.vmSize.PSObject.Properties.Name -contains 'allowedValues') | Should Be $false
+function New-CompatibleTestSku {
+    [pscustomobject]@{
+        Name = 'Standard_D16as_v5'
+        Family = 'standardDASv5Family'
+        Capabilities = @(
+            [pscustomobject]@{ Name = 'CpuArchitectureType'; Value = 'x64' }
+            [pscustomobject]@{ Name = 'HyperVGenerations'; Value = 'V1,V2' }
+            [pscustomobject]@{ Name = 'MemoryGB'; Value = '64' }
+            [pscustomobject]@{ Name = 'vCPUs'; Value = '16' }
+        )
     }
+}
 
-    It 'uses a dynamic compatibility filter rather than a fixed SKU shortlist' {
+Describe 'Subscription-aware VM size selection' {
+    It 'offers only the known nested-virtualization fallback SKUs in the portal selector' {
         $ui = Get-Content (Join-Path $PSScriptRoot '..\template\createUiDefinition.json') -Raw | ConvertFrom-Json
         $selector = $ui.parameters.steps[0].elements | Where-Object name -eq 'vmSize'
+        $startScript = Get-Content (Join-Path $PSScriptRoot '..\scripts\start-lab.ps1') -Raw
+        $sizeBlock = [regex]::Match($startScript, '(?s)\[string\[\]\]\$Sizes\s*=\s*@\((.*?)\)\s*,\s*\[string\]\$NsgName').Groups[1].Value
+        $fallbackSizes = @([regex]::Matches($sizeBlock, "'(Standard_[^']+)'" ) | ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() })
+        $allowList = ConvertTo-Json -InputObject $fallbackSizes -Compress
+        $expectedFilter = "contains(parse('$allowList'), toLower(sku.name))"
 
-        $selector.type | Should Be 'Microsoft.Compute.SizeSelector'
-        $selector.constraints.allowedSizes | Should Match 'steps'
-        $selector.constraints.allowedSizes | Should Match 'compatibleSizes'
-        $selector.constraints.zone | Should Be "[steps('hosts').zone]"
-        $selector.count | Should Be "[int(steps('hosts').hostCount)]"
-        $ui.parameters.outputs.vmSize | Should Be "[steps('hosts').vmSize]"
+        if ($fallbackSizes.Count -eq 0) { throw 'No fallback VM sizes were found.' }
+        if ($selector.type -ne 'Microsoft.Compute.SizeSelector') { throw 'The VM size control is not a SizeSelector.' }
+        if (-not $selector.constraints.allowedSizes.Contains($expectedFilter)) { throw 'The dropdown allowlist differs from the start fallback sizes.' }
+        if ($selector.recommendedSizes.Count -eq 0) { throw 'The size selector has no recommended sizes.' }
+        if ($selector.constraints.zone -ne "[steps('hosts').zone]") { throw 'The size selector does not use the selected zone.' }
+        if ($selector.count -ne "[int(steps('hosts').hostCount)]") { throw 'The size selector count does not match host count.' }
+        if ($ui.parameters.outputs.vmSize -ne "[steps('hosts').vmSize]") { throw 'The selected VM size is not passed to deployment.' }
     }
 
     It 'allows a SKU outside the old shortlist through the preflight parameter binder' {
@@ -29,48 +42,37 @@ Describe 'Subscription-aware VM size selection' {
 }
 
 Describe 'Test-NestedVirtualizationSku' {
-    $compatibleSku = [pscustomobject]@{
-        Name = 'Standard_D16as_v5'
-        Family = 'standardDASv5Family'
-        Capabilities = @(
-            [pscustomobject]@{ Name = 'CpuArchitectureType'; Value = 'x64' }
-            [pscustomobject]@{ Name = 'HyperVGenerations'; Value = 'V1,V2' }
-            [pscustomobject]@{ Name = 'MemoryGB'; Value = '64' }
-            [pscustomobject]@{ Name = 'vCPUs'; Value = '16' }
-        )
-    }
-
     It 'accepts a documented nested-virtualization family' {
-        Test-NestedVirtualizationSku -Sku $compatibleSku | Should Be $true
+        Test-NestedVirtualizationSku -Sku (New-CompatibleTestSku) | Should Be $true
     }
 
     It 'rejects a burstable family even when it supports Gen2' {
-        $sku = $compatibleSku | Select-Object *
+        $sku = New-CompatibleTestSku
         $sku.Family = 'standardBSFamily'
         Test-NestedVirtualizationSku -Sku $sku | Should Be $false
     }
 
     It 'rejects ARM64 instead of assuming Gen2 means nested support' {
-        $sku = $compatibleSku | Select-Object *
-        $sku.Capabilities = @($compatibleSku.Capabilities | Where-Object Name -ne 'CpuArchitectureType') + @([pscustomobject]@{ Name = 'CpuArchitectureType'; Value = 'Arm64' })
+        $sku = New-CompatibleTestSku
+        $sku.Capabilities = @($sku.Capabilities | Where-Object Name -ne 'CpuArchitectureType') + @([pscustomobject]@{ Name = 'CpuArchitectureType'; Value = 'Arm64' })
         Test-NestedVirtualizationSku -Sku $sku | Should Be $false
     }
 
     It 'rejects unknown capability data' {
-        $sku = $compatibleSku | Select-Object *
+        $sku = New-CompatibleTestSku
         $sku.Capabilities = @()
         Test-NestedVirtualizationSku -Sku $sku | Should Be $false
     }
 
     It 'rejects a compatible family with less than 32 GB of memory' {
-        $sku = $compatibleSku | Select-Object *
-        $sku.Capabilities = @($compatibleSku.Capabilities | Where-Object Name -ne 'MemoryGB') + @([pscustomobject]@{ Name = 'MemoryGB'; Value = '16' })
+        $sku = New-CompatibleTestSku
+        $sku.Capabilities = @($sku.Capabilities | Where-Object Name -ne 'MemoryGB') + @([pscustomobject]@{ Name = 'MemoryGB'; Value = '16' })
         Test-NestedVirtualizationSku -Sku $sku | Should Be $false
     }
 
     It 'rejects a constrained size with fewer than four available vCPUs' {
-        $sku = $compatibleSku | Select-Object *
-        $sku.Capabilities = @($compatibleSku.Capabilities) + @([pscustomobject]@{ Name = 'vCPUsAvailable'; Value = '2' })
+        $sku = New-CompatibleTestSku
+        $sku.Capabilities = @($sku.Capabilities) + @([pscustomobject]@{ Name = 'vCPUsAvailable'; Value = '2' })
         Test-NestedVirtualizationSku -Sku $sku | Should Be $false
     }
 }
